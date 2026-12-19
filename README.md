@@ -15,7 +15,7 @@ app: *More info → Run anyway*.
 |---|---|
 | **Drives** — الأقراص | Every drive with total / used / free, a bar, and a warning when free space drops below 15% |
 | **Cleanup** — التنضيف | Sizes of the safe-to-clear locations (user temp, Windows temp, Recycle Bin, browser caches, Windows update leftovers) before anything is touched. You tick what to remove and confirm; nothing is ever deleted on its own |
-| **Health** — صحة الجهاز | GPU temperature / usage / VRAM through `nvidia-smi`, CPU and RAM usage with live graphs, and the processes using the most memory |
+| **Health** — صحة الجهاز | GPU temperature / usage / VRAM / power through `nvidia-smi`, CPU and RAM usage with live graphs, the processes using the most memory, and which programs are using the graphics card (per-process GPU share from the Windows *GPU Engine* performance counters, not `nvidia-smi`) |
 
 Some cleanup locations (Windows Temp, Windows Update leftovers) need administrator rights.
 The app marks those rows and offers a "run as administrator" button in the sidebar.
