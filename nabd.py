@@ -21,7 +21,7 @@ import tempfile
 import time
 
 APP_NAME = "نبض الجهاز"
-APP_VERSION = "1.0"
+APP_VERSION = "1.0.1"
 
 IS_WINDOWS = os.name == "nt"
 GB = 1024 ** 3
@@ -435,7 +435,11 @@ def top_processes(n: int = 7):
 class Demo:
     @staticmethod
     def drives() -> list[Drive]:
-        return [Drive("C:", "Windows", int(100 * GB), int(90.7 * GB), int(9.3 * GB))]
+        return [
+            Drive("C:", "Windows", int(100 * GB), int(92.6 * GB), int(7.4 * GB)),
+            Drive("E:", "قرص محلي", int(465.8 * GB), int(447.2 * GB), int(18.6 * GB)),
+            Drive("F:", "my data 2", int(931.5 * GB), int(529.4 * GB), int(402.1 * GB)),
+        ]
 
     SIZES = {
         "user_temp": int(862 * MB),
@@ -602,7 +606,7 @@ def build_qss() -> str:
     QLabel[role="stat"] {{ font-size: 15px; font-weight: 600; }}
 
     QPushButton#nav {{
-        text-align: right; padding: 11px 14px; border: none; border-radius: 12px;
+        text-align: right; padding: 11px 44px 11px 14px; border: none; border-radius: 12px;
         background: transparent; color: {C_MUTED}; font-size: 14.5px; font-weight: 500;
     }}
     QPushButton#nav:hover {{ background: #141A24; color: {C_TEXT}; }}
@@ -629,6 +633,8 @@ def build_qss() -> str:
     QPushButton#danger:hover {{ background: #FF6363; }}
 
     QScrollArea {{ border: none; background: transparent; }}
+    QScrollArea > QWidget > QWidget {{ background: transparent; }}
+    QScrollArea > QWidget > QScrollBar {{ background: transparent; }}
     QScrollBar:vertical {{ background: transparent; width: 10px; margin: 4px 2px 4px 2px; }}
     QScrollBar::handle:vertical {{ background: #2B3546; border-radius: 5px; min-height: 30px; }}
     QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
@@ -705,7 +711,10 @@ class Gauge(QWidget):
         f.setWeight(QFont.Bold)
         p.setFont(f)
         box = QRectF(0, self._size * 0.28, self.width(), self._size * 0.34)
-        p.drawText(box, Qt.AlignCenter, self._text)
+        # النسبة تتكتب من الشمال لليمين، عشان الرقم وعلامة % ما يتقلبوش في واجهة عربية
+        p.setLayoutDirection(Qt.LeftToRight)
+        p.drawText(box, Qt.AlignCenter, "\u202a" + self._text + "\u202c")
+        p.setLayoutDirection(self.layoutDirection())
 
         if self._caption:
             f2 = QFont(f)
@@ -866,19 +875,33 @@ class IconTile(QWidget):
 
 
 class NavButton(QPushButton):
+    """زر السايدبار — بيرسم الأيقونة بنفسه، مش معتمد على QIcon."""
+
+    ICON = 18
+    PAD = 14
+
     def __init__(self, text: str, icon: str, parent=None):
-        super().__init__("  " + text, parent)
+        super().__init__(text, parent)
         self.setObjectName("nav")
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setIcon(svg_icon(icon, C_MUTED, 19))
-        self.setIconSize(QSize(19, 19))
         self.setMinimumHeight(46)
         self._icon = icon
+        self._pm = svg_pixmap(icon, C_MUTED, self.ICON)
 
     def setChecked(self, on: bool):  # noqa: N802
         super().setChecked(on)
-        self.setIcon(svg_icon(self._icon, C_ACCENT if on else C_MUTED, 19))
+        self._pm = svg_pixmap(self._icon, C_ACCENT if on else C_MUTED, self.ICON)
+        self.update()
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        x = self.width() - self.PAD - self._pm.width()
+        y = int((self.height() - self._pm.height()) / 2)
+        p.drawPixmap(x, y, self._pm)
+        p.end()
 
 
 def hline() -> QFrame:
@@ -1227,19 +1250,19 @@ class DrivesPage(QWidget):
 
     def _drive_card(self, d: Drive) -> QWidget:
         card = Card()
-        card.setFixedHeight(272)
+        card.setFixedHeight(176)
         lay = QHBoxLayout(card)
-        lay.setContentsMargins(26, 20, 26, 20)
-        lay.setSpacing(28)
+        lay.setContentsMargins(26, 16, 26, 16)
+        lay.setSpacing(26)
 
         color = C_DANGER if d.free_pct < 8 else (C_WARN if d.tight else C_ACCENT)
-        g = Gauge(158, 11)
+        g = Gauge(124, 9)
         g.set_value(d.free_pct, color, f"{d.free_pct:.0f}%")
         g.set_caption("فاضي")
         lay.addWidget(g, 0, Qt.AlignVCenter)
 
         info = QVBoxLayout()
-        info.setSpacing(10)
+        info.setSpacing(6)
         info.addStretch(1)
 
         top = QHBoxLayout()
@@ -1271,36 +1294,27 @@ class DrivesPage(QWidget):
             stats.addLayout(colw)
         stats.addStretch(1)
         info.addLayout(stats)
-        info.addStretch(1)
-        lay.addLayout(info, 1)
-
         if d.tight:
-            wrap = QVBoxLayout()
-            wrap.setSpacing(12)
-            wrap.addStretch(1)
-            warn = Card("cardHi")
-            wl = QHBoxLayout(warn)
-            wl.setContentsMargins(14, 12, 14, 12)
-            wl.setSpacing(10)
+            warn_row = QHBoxLayout()
+            warn_row.setSpacing(10)
             ic = QLabel()
-            ic.setPixmap(svg_pixmap("alert", C_WARN, 20))
-            wl.addWidget(ic, 0, Qt.AlignTop)
+            ic.setPixmap(svg_pixmap("alert", C_WARN, 16))
+            warn_row.addWidget(ic, 0, Qt.AlignVCenter)
             msg = label(
                 "المساحة الحرة أقل من " + L("15%") + ". فيه مخلفات تقدر تمسحها من غير ما تخسر حاجة.",
                 "muted",
             )
             msg.setWordWrap(True)
-            msg.setFixedWidth(268)
-            wl.addWidget(msg, 1)
-            wrap.addWidget(warn)
+            warn_row.addWidget(msg, 1)
             btn = QPushButton("روح للتنضيف")
             btn.setObjectName("primary")
             btn.setCursor(Qt.PointingHandCursor)
             btn.clicked.connect(self.go_cleanup.emit)
-            wrap.addWidget(btn, 0, Qt.AlignLeft)
-            wrap.addStretch(1)
-            lay.addLayout(wrap)
+            warn_row.addWidget(btn, 0, Qt.AlignVCenter)
+            info.addLayout(warn_row)
 
+        info.addStretch(1)
+        lay.addLayout(info, 1)
         return card
 
 
@@ -1810,7 +1824,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} · {APP_VERSION}")
         self.setWindowIcon(QIcon(svg_pixmap("pulse", C_ACCENT, 64)))
-        self.setMinimumSize(1080, 700)
+        self.setMinimumSize(1000, 620)
         self.resize(1180, 760)
         self.targets = build_targets()
         self._drives_cache = []
@@ -1895,7 +1909,12 @@ class MainWindow(QMainWindow):
         self.cleanup_page = CleanupPage(self)
         self.health_page = HealthPage(self)
         for p in (self.drives_page, self.cleanup_page, self.health_page):
-            self.stack.addWidget(p)
+            sa = QScrollArea()
+            sa.setWidgetResizable(True)
+            sa.setFrameShape(QFrame.NoFrame)
+            sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            sa.setWidget(p)
+            self.stack.addWidget(sa)
 
         self.drives_page.go_cleanup.connect(lambda: self.goto(1))
 
@@ -1986,6 +2005,10 @@ def run_shot(screen: str, out: str):
         dlg.grab().save(out)
         return
     win = MainWindow()
+    sz = os.environ.get("NABD_SHOT_SIZE", "")
+    if "x" in sz:
+        w, h = sz.lower().split("x", 1)
+        win.resize(int(w), int(h))
     win.show()
     app.processEvents()
     if DEMO:
