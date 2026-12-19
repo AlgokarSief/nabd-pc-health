@@ -14,6 +14,7 @@ import ctypes
 import glob
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -430,6 +431,89 @@ def top_processes(n: int = 7):
 
 
 # ----------------------------------------------------------------------------
+# استخدام كارت الشاشة لكل برنامج (من عدّادات ويندوز، مش من nvidia-smi)
+# ----------------------------------------------------------------------------
+def _run_hidden(args, timeout: float = 15.0) -> str:
+    """يشغّل أمر ويندوز من غير ما تفتح نافذة سودة."""
+    flags = 0x08000000 if IS_WINDOWS else 0  # CREATE_NO_WINDOW
+    p = subprocess.run(
+        args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        creationflags=flags, timeout=timeout,
+    )
+    return (p.stdout or b"").decode("utf-8", "replace")
+
+
+_GPU_PS_CIM = (
+    "$ErrorActionPreference='Stop'; "
+    "Get-CimInstance -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine "
+    "-Property Name,UtilizationPercentage | "
+    "ForEach-Object { \"$($_.Name)|$($_.UtilizationPercentage)\" }"
+)
+
+_GPU_PS_COUNTER = (
+    "(Get-Counter '\\GPU Engine(*)\\Utilization Percentage').CounterSamples | "
+    "ForEach-Object { \"$($_.InstanceName)|$([math]::Round($_.CookedValue,2))\" }"
+)
+
+
+def _parse_gpu_instances(lines) -> dict:
+    """يجمع نسبة كل عملية من سطور العدادات: pid_1234_luid_..._engtype_3D|12.5"""
+    per: dict = {}
+    for line in lines:
+        line = line.strip()
+        if "|" not in line:
+            continue
+        name, _, raw = line.rpartition("|")
+        m = re.search(r"pid_(\d+)", name)
+        if not m:
+            continue
+        try:
+            val = float(raw.strip().replace(",", "."))
+        except ValueError:
+            continue
+        if val <= 0:
+            continue
+        pid = int(m.group(1))
+        per[pid] = per.get(pid, 0.0) + val
+    return per
+
+
+def gpu_processes(limit: int = 6) -> list:
+    """أكتر البرامج استخدامًا لكارت الشاشة، من عدادات GPU Engine في ويندوز."""
+    if not IS_WINDOWS:
+        return []
+    per: dict = {}
+    for script in (_GPU_PS_CIM, _GPU_PS_COUNTER):
+        try:
+            out = _run_hidden(["powershell", "-NoProfile", "-NonInteractive", "-Command", script])
+        except Exception:
+            out = ""
+        per = _parse_gpu_instances(out.splitlines())
+        if per:
+            break
+    if not per:
+        return []
+
+    merged: dict = {}
+    for pid, pct in per.items():
+        name = ""
+        if psutil is not None:
+            try:
+                name = psutil.Process(pid).name()
+            except Exception:
+                name = ""
+        name = (name or "").strip() or f"عملية {pid}"
+        key = name.lower()
+        row = merged.get(key)
+        if row is None:
+            merged[key] = {"name": name, "pid": pid, "pct": min(100.0, pct), "count": 1}
+        else:
+            row["pct"] = min(100.0, row["pct"] + pct)
+            row["count"] += 1
+    return sorted(merged.values(), key=lambda r: -r["pct"])[:limit]
+
+
+# ----------------------------------------------------------------------------
 # بيانات العرض التجريبي (للصور بس) — مطابقة لجهاز سيف
 # ----------------------------------------------------------------------------
 class Demo:
@@ -453,20 +537,31 @@ class Demo:
     def gpu():
         return {
             "name": "NVIDIA GeForce RTX 5060",
-            "temp": 61.0,
-            "util": 34.0,
-            "mem_used": int(3.2 * GB),
+            "temp": 27.0,
+            "util": 0.0,
+            "mem_used": int(1.4 * GB),
             "mem_total": int(8 * GB),
-            "power": 78.4,
+            "power": 12.0,
         }
 
     @staticmethod
+    def gpu_procs():
+        return [
+            {"name": "dwm.exe", "pid": 1184, "pct": 4.0, "count": 1},
+            {"name": "chrome.exe", "pid": 12084, "pct": 3.0, "count": 2},
+            {"name": "explorer.exe", "pid": 5120, "pct": 2.0, "count": 1},
+            {"name": "Discord.exe", "pid": 7312, "pct": 1.0, "count": 1},
+            {"name": "obs64.exe", "pid": 3388, "pct": 1.0, "count": 1},
+            {"name": "Code.exe", "pid": 15096, "pct": 1.0, "count": 1},
+        ]
+
+    @staticmethod
     def cpu() -> float:
-        return 42.0
+        return 12.0
 
     @staticmethod
     def ram():
-        return {"used": int(11.4 * GB), "total": int(16 * GB), "pct": 71.3}
+        return {"used": int(8.3 * GB), "total": int(15.8 * GB), "pct": 52.5}
 
     @staticmethod
     def procs():
@@ -1045,7 +1140,7 @@ class ProcRow(QWidget):
     def __init__(self, rank: int, proc: dict, max_mem: int, parent=None):
         super().__init__(parent)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 7, 0, 7)
+        lay.setContentsMargins(0, 5, 0, 5)
         lay.setSpacing(12)
 
         idx = label(str(rank), "dim")
@@ -1068,6 +1163,50 @@ class ProcRow(QWidget):
         mem.setMinimumWidth(80)
         mem.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         lay.addWidget(mem)
+
+
+class GpuRow(QWidget):
+    """صف برنامج في قائمة استخدام كارت الشاشة."""
+
+    def __init__(self, rank: int, proc: dict, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 4, 0, 4)
+        lay.setSpacing(12)
+
+        idx = label(str(rank), "dim")
+        idx.setFixedWidth(16)
+        idx.setAlignment(Qt.AlignCenter)
+        lay.addWidget(idx)
+
+        name = proc["name"]
+        if proc.get("count", 1) > 1:
+            name = f"{name}  ×{proc['count']}"
+        nm = label(name, "stat")
+        nm.setMinimumWidth(140)
+        lay.addWidget(nm)
+
+        bar = SpaceBar(8)
+        bar.set(proc["pct"], C_WARN)
+        lay.addWidget(bar, 1)
+
+        pct = label("\u200e" + f"{proc['pct']:.0f}%", "stat")
+        pct.setMinimumWidth(46)
+        pct.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        lay.addWidget(pct)
+
+
+class GpuProcWorker(QThread):
+    """يقرأ استخدام الكارت لكل برنامج في الخلفية عشان الواجهة ما تتعلقش."""
+
+    done = Signal(list)
+
+    def run(self):
+        try:
+            rows = gpu_processes(6)
+        except Exception:
+            rows = []
+        self.done.emit(rows)
 
 
 # ----------------------------------------------------------------------------
@@ -1547,7 +1686,7 @@ class HealthPage(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(18)
+        root.setSpacing(14)
 
         head = QHBoxLayout()
         tcol = QVBoxLayout()
@@ -1650,7 +1789,10 @@ class HealthPage(QWidget):
 
         root.addLayout(cards)
 
-        # ------- البرامج
+        bottom = QHBoxLayout()
+        bottom.setSpacing(16)
+
+        # ------- البرامج (الذاكرة)
         proc_card = Card()
         pl = QVBoxLayout(proc_card)
         pl.setContentsMargins(22, 16, 22, 14)
@@ -1664,10 +1806,64 @@ class HealthPage(QWidget):
         self.proc_host = QVBoxLayout()
         self.proc_host.setSpacing(0)
         pl.addLayout(self.proc_host)
-        root.addWidget(proc_card, 1)
+        bottom.addWidget(proc_card, 1)
+
+        # ------- مين بيستخدم كارت الشاشة
+        gpu_proc_card = Card()
+        gpl = QVBoxLayout(gpu_proc_card)
+        gpl.setContentsMargins(22, 16, 22, 14)
+        gpl.setSpacing(2)
+        gph = QHBoxLayout()
+        gph.addWidget(label("مين بيستخدم كارت الشاشة", "h2"))
+        gph.addStretch(1)
+        gph.addWidget(label("نسبة الكارت لكل برنامج", "dim"))
+        gpl.addLayout(gph)
+        gpl.addSpacing(4)
+        self.gpu_host = QVBoxLayout()
+        self.gpu_host.setSpacing(0)
+        gpl.addLayout(self.gpu_host)
+        self.gpu_empty = label("بيتحسب…", "dim")
+        self.gpu_empty.setWordWrap(True)
+        gpl.addWidget(self.gpu_empty)
+        gpl.addStretch(1)
+        bottom.addWidget(gpu_proc_card, 1)
+
+        root.addLayout(bottom, 1)
 
         self._cpu_hist = []
         self._ram_hist = []
+        self._gpu_rows = []
+        self._gpu_worker = GpuProcWorker(self)
+        self._gpu_worker.done.connect(self._render_gpu_rows)
+
+    # ------------------------------------------------------------- gpu procs
+    def _render_gpu_rows(self, rows):
+        self._gpu_rows = rows or []
+        while self.gpu_host.count():
+            item = self.gpu_host.takeAt(0)
+            w = item.widget()
+            if w:
+                w.setParent(None)
+                w.deleteLater()
+        if not self._gpu_rows:
+            self.gpu_empty.setText(
+                "مش قادر أقرأ استخدام الكارت لكل برنامج على النسخة دي من ويندوز."
+            )
+            self.gpu_empty.show()
+            return
+        self.gpu_empty.hide()
+        for i, p in enumerate(self._gpu_rows, 1):
+            self.gpu_host.addWidget(GpuRow(i, p))
+            if i < len(self._gpu_rows):
+                self.gpu_host.addWidget(hline())
+
+    def _refresh_gpu(self):
+        if DEMO:
+            self._render_gpu_rows(Demo.gpu_procs())
+            return
+        if self._gpu_worker.isRunning():
+            return
+        self._gpu_worker.start()
 
     # ------------------------------------------------------------- refresh
     def refresh(self, demo_hist: bool = False):
@@ -1677,7 +1873,7 @@ class HealthPage(QWidget):
             ram = Demo.ram()
             procs = Demo.procs()
             gpu = Demo.gpu()
-            cores = 8
+            cores = 12
             if not self._cpu_hist:
                 self._cpu_hist = Demo.history(cpu, 7, 5)
                 self._ram_hist = Demo.history(ram["pct"], 3.2, 9)
@@ -1737,6 +1933,9 @@ class HealthPage(QWidget):
                 self.proc_host.addWidget(hline())
 
         self.stamp.setText("آخر تحديث " + time.strftime("%H:%M:%S"))
+
+        if self.tick == 1 or self.tick % 3 == 0:
+            self._refresh_gpu()
 
 
 # ----------------------------------------------------------------------------
