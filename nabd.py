@@ -433,7 +433,7 @@ def top_processes(n: int = 7):
 # ----------------------------------------------------------------------------
 # استخدام كارت الشاشة لكل برنامج (من عدّادات ويندوز، مش من nvidia-smi)
 # ----------------------------------------------------------------------------
-def _run_hidden(args, timeout: float = 15.0) -> str:
+def _run_hidden(args, timeout: float = 10.0) -> str:
     """يشغّل أمر ويندوز من غير ما تفتح نافذة سودة."""
     flags = 0x08000000 if IS_WINDOWS else 0  # CREATE_NO_WINDOW
     p = subprocess.run(
@@ -2126,6 +2126,16 @@ class MainWindow(QMainWindow):
         if psutil:
             psutil.cpu_percent(interval=None)
         QTimer.singleShot(250, self._first_scan)
+
+    def closeEvent(self, ev):
+        """نستنى خيط قراءة الكارت يخلص قبل ما البرنامج يقفل."""
+        try:
+            w = getattr(self.health_page, "_gpu_worker", None)
+            if w is not None and w.isRunning():
+                w.wait(2000)
+        except Exception:
+            pass
+        super().closeEvent(ev)
 
     # ------------------------------------------------------------------
     def drives(self):
